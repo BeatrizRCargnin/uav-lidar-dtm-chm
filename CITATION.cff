@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "UAV LiDAR terrain and vegetation models pipeline (DTM, DSM, CHM)"
+type: software
+version: "1.0.0"
+date-released: "2026-11-30"
+doi: "10.5281/zenodo.24663326"
+license: MIT
+repository-code: "https://github.com/BeatrizRCargnin/uav-lidar-dtm-chm"
+abstract: >-
+  R script that generates a digital terrain model (DTM), a digital surface model (DSM) and a pit-free
+  canopy height model (CHM) from UAV LiDAR point clouds (LAS/LAZ), with vegetation metrics, terrain and
+  vegetation profiles, quality-control indicators without reference data and a processing report.
+  Several areas can be processed in one run, each from one or more LAS files, optionally clipped to a
+  study-area polygon.
+authors:
+  - family-names: "Cargnin"
+    given-names: "Beatriz da Rosa"
+    email: "beatriz.cargnin@ufrgs.br"
+    affiliation: "Federal University of Rio Grande do Sul (UFRGS)"
+    orcid: "https://orcid.org/0009-0008-1675-839X"
+keywords:
+  - UAV LiDAR
+  - digital terrain model
+  - canopy height model
+  - ground filtering
+  - landslide
+  - R
