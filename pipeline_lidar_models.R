@@ -1,5 +1,5 @@
 # ==============================================================================
-# UAV LiDAR PIPELINE 1.0.0 — DTM, DSM and CHM, with removal of wires, roofs and vehicles,
+# UAV LiDAR PIPELINE 1.0.1 — DTM, DSM and CHM, with removal of wires, roofs and vehicles,
 #                            processing report, orthophoto checks and quality control
 #
 # HOW TO USE: edit ONLY "STEP 0 — CONFIGURATION". Each row of INPUTS is one area; all outputs of an area
@@ -326,7 +326,7 @@ PROFILES_TRANSV_MIN <- 60            # m: minimum total length of X (a narrow sc
 PROFILES_X_MAX      <- 120           # m: X across the scarp, edge to edge (width and volume of soil lost): special case,
 #    the only long profile. The outer margin shrinks down to 5 m to fit; if it still does not fit, it is skipped
 PROFILES_GRID_M    <- 10            # m: spacing of the candidate cross-sections
-PROFILES_SEP_M      <- 25            # m: minimum distance between profile centres
+PROFILES_SEP_M      <- 25            # m: minimum distance between profile centres (and lines at least half of it apart)
 PROFILES_EDGE_M    <- 8             # m: the longitudinal line avoids this strip along the polygon edge...
 PROFILES_EDGE_WEIGHT <- 0.4           #   ...where the terrain is "raised" by 0.4 m per m of proximity (only for tracing)
 PROFILES_WIDTH_M <- 1.0               # m: width of the strip of points of each profile
@@ -602,7 +602,7 @@ DTM_005           <- FALSE  # TRUE = also writes DTM_0_05m_<AREA>.tif (only to c
 # authors' own criteria (see the report).
 QA_ON        <- TRUE
 CHM_BLOCK_PTS   <- 4e7          # points per block in the CHM (a larger cloud is split into blocks; fewer = less memory)
-COMPARE_GROUND_LAS <- TRUE      # if the LAS comes with classified ground (e.g. DJI Terra), compares it with ours
+COMPARE_GROUND_LAS <- TRUE      # if the LAS comes with classified ground (e.g. DJI Terra), compares it with the pipeline classification
 QA_SEED      <- 42
 QA_HOLDOUT_PTS  <- 0.02           # fraction of ground points withheld at random (point cross-validation)
 QA_BLOCKS_M     <- c(1, 2, 4)     # m: sides of the withheld blocks (spatial cross-validation)
@@ -707,16 +707,48 @@ INPUTS$area <- gsub("[^A-Za-z0-9_-]", "_", trimws(INPUTS$area))
 if (any(!nzchar(INPUTS$area))) stop("Every row of INPUTS needs a name in 'area'.", call. = FALSE)
 if (anyDuplicated(INPUTS$area)) stop("Repeated names in INPUTS$area: ",
                                        paste(unique(INPUTS$area[duplicated(INPUTS$area)]), collapse = ", "), call. = FALSE)
-# the script does not install packages (in the child processes install.packages() has no repository and
-# would fail only in the LOG). They are checked here, before the areas are distributed.
+# Packages: the missing ones are installed from CRAN here, in the main R session (internet access needed),
+# before the areas and blocks are distributed, so that the child processes find them installed (the child
+# processes only check). If the installation fails (no internet, no permission), the script stops and prints
+# the command to install them by hand.
 PKG_NEEDED <- c("terra", "lidR", "RCSF", "sf", "data.table", "geometry", "rlas")   # geometry: lidR TIN on large clouds
-PKG_TESTED <- c("R 4.6.1", "lidR 4.3.3", "terra 1.9.50", "sf 1.1.3", "RCSF 1.0.2")
-falta_pkg_ <- PKG_NEEDED[!vapply(PKG_NEEDED, requireNamespace, logical(1), quietly = TRUE)]
+PKG_TESTED <- c("R 4.6.1", "lidR 4.3.3", "terra 1.9.50", "sf 1.1.4", "RCSF 1.0.2")
+pkg_falta_ <- function() {   # not installed in the library (a package removed while loaded still answers requireNamespace)
+  PKG_NEEDED[!(PKG_NEEDED %in% rownames(utils::installed.packages()))]
+}
+falta_pkg_ <- pkg_falta_()
+filho_pkg_ <- !interactive() && (nzchar(Sys.getenv("LIDAR_ROW")) || nzchar(Sys.getenv("LIDAR_BLOCK")))   # child process: check only
+if (length(falta_pkg_) && !filho_pkg_) {
+  repos_ <- getOption("repos")
+  if (is.null(repos_) || !length(repos_) || anyNA(repos_) || any(repos_ %in% c("@CRAN@", "")))
+    repos_ <- c(CRAN = "https://cloud.r-project.org")
+  message(">>> Installing missing R package(s): ", paste(falta_pkg_, collapse = ", "), " (from ", repos_[[1]], ")")
+  try(utils::install.packages(falta_pkg_, repos = repos_), silent = FALSE)
+  falta_pkg_ <- pkg_falta_()
+}
 if (length(falta_pkg_))
-  stop("Missing R package(s): ", paste(falta_pkg_, collapse = ", "),
+  stop("Missing R package(s) that could not be installed automatically: ", paste(falta_pkg_, collapse = ", "),
        "\n   Install them once, in an R session with internet access:",
        "\n   install.packages(c(", paste0("\"", falta_pkg_, "\"", collapse = ", "), "))",
+       "\n   If R reports 'Permission denied', restart R (RStudio: Session > Restart R) and run the script again.",
+       "\n   Linux: install the GDAL, GEOS, PROJ and udunits system libraries first",
+       "\n   (e.g. sudo apt install libgdal-dev libgeos-dev libproj-dev libudunits2-dev).",
+       if (filho_pkg_) paste0("\n   (child process; R library paths: ", paste(.libPaths(), collapse = "; "), ")"),
        "\n   Versions tested: ", paste(PKG_TESTED, collapse = ", "), call. = FALSE)
+# installed but not loadable: show what R says (e.g. a DLL blocked by Windows, a dependency out of date)
+erro_pkg_ <- Filter(Negate(is.null), sapply(PKG_NEEDED, function(p)
+  tryCatch({ loadNamespace(p); NULL }, error = function(e) conditionMessage(e)), simplify = FALSE))
+if (length(erro_pkg_))
+  stop("R package(s) installed but they could not be loaded: ", paste(names(erro_pkg_), collapse = ", "),
+       "\n   R says (", names(erro_pkg_)[1], "): ", gsub("\\s+", " ", erro_pkg_[[1]]),
+       "\n   Common causes:",
+       "\n   - 'Application Control policy has blocked this file' (Windows): Windows security (Smart App Control) or an",
+       "\n     IT policy is blocking a file of an R package. See Windows Security > App & browser control, or ask your IT.",
+       "\n   - a package was updated while loaded: restart R (RStudio: Session > Restart R) and run the script again.",
+       "\n   - a dependency is out of date: update.packages(ask = FALSE), restart R and run the script again.",
+       "\n   Versions tested: ", paste(PKG_TESTED, collapse = ", "), call. = FALSE)
+# the child processes (areas, blocks) look for the packages in the same libraries as this session
+if (!filho_pkg_) Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
 # minimum lidR version: knn_distance(), sensor() and sensor<- are used directly
 LIDR_MIN <- "4.0.0"
 if (utils::packageVersion("lidR") < LIDR_MIN)
@@ -807,7 +839,7 @@ if (!interactive() && nzchar(Sys.getenv("LIDAR_BLOCK"))) {
 
 set.seed(SEED)
 t_ini  <- Sys.time()
-VERSION <- "1.0.0"
+VERSION <- "1.0.1"
 AREA <- gsub("[^A-Za-z0-9_-]", "_", trimws(AREA))
 if (!nzchar(AREA)) stop("The column 'area' of INPUTS is empty: give each area a name (e.g. \"Site1\").", call. = FALSE)
 AREA_NAME <- AREA
@@ -899,7 +931,7 @@ PARAMS <- c("AREA", "PRODUCTS", "las_file", "orthophoto", "CLIP_TO_POLYGON", "CL
 # ==============================================================================
 # PACKAGES AND HELPER FUNCTIONS
 # ==============================================================================
-# the packages were checked before the areas were distributed (PKG_NEEDED); nothing is installed here.
+# the packages were checked (and installed if missing) before the areas were distributed (PKG_NEEDED); nothing is installed here.
 suppressPackageStartupMessages({
   library(data.table)
   library(terra); library(lidR); library(RCSF); library(sf)
@@ -1044,7 +1076,17 @@ reamostra <- function(P, passo) {                          # polyline with verti
 # 3) Profiles drawn in a GIS (PROFILES_EXTRA, .shp/.gpkg of lines): also included.
 # In the cross-sections, the grey dashed line joins the terrain of the two edges (approximate surface before the
 # failure); "depth" = largest distance from this line to the DTM inside the scar.
-linhas_fatias <- function(mdt, chm, pol) {
+# Footprint of the data, used instead of a study-area polygon when there is none: cells with DTM (2 m), holes filled
+contorno_dados <- function(mdt) {
+  f <- max(1, round(2 / res(mdt)[1]))
+  m <- !is.na(mdt); if (f > 1) m <- aggregate(m, f, fun = "max", na.rm = TRUE)
+  p <- as.polygons(classify(m, cbind(0, NA)))
+  p <- fillHoles(terra::aggregate(p, dissolve = TRUE)); values(p) <- NULL
+  p
+}
+# cicatriz = FALSE (no study-area polygon; pol = footprint of the data): only the vegetation cross-sections
+# (and the lines of PROFILES_EXTRA); the scarp (Y, X) and edge profiles need a delimited scar and are skipped.
+linhas_fatias <- function(mdt, chm, pol, cicatriz = TRUE) {
   crs_ <- crs(pol)
   f  <- max(1, round(2 / res(mdt)[1]))
   m2 <- mask(if (f > 1) aggregate(mdt, f, fun = "mean", na.rm = TRUE) else mdt, pol)
@@ -1091,10 +1133,11 @@ linhas_fatias <- function(mdt, chm, pol) {
   lin <- list()
   novo <- function(L, tipo, slug, cor, centro) {
     r <- resumo(L$P, L$borda); if (is.null(r)) return(invisible())
-    if (grepl("^Y", slug)) r$largura_m <- r$prof_max_m <- NA          # in Y the "width" is the length
+    if (!cicatriz || !grepl("^(X|user)", slug)) r$largura_m <- r$prof_max_m <- NA   # width and depth only across the scar (X) or on user lines
     lin[[length(lin) + 1]] <<- list(P = L$P, borda = L$borda, tipo = tipo, slug = slug, cor = cor, centro = centro, info = r)
   }
   # 1) heads and scarp
+  if (cicatriz) {
   wc <- focalMat(m2, PROFILES_HEAD_RADIUS, "circle"); wc[wc > 0] <- 1; wc[wc == 0] <- NA
   mx <- focal(m2, w = wc, fun = "max", na.rm = TRUE)
   vz <- values(m2, mat = FALSE); cab <- which(!is.na(vz) & vz >= values(mx, mat = FALSE) - 1e-6)
@@ -1120,6 +1163,7 @@ linhas_fatias <- function(mdt, chm, pol) {
     if (!is.null(Lx))
       novo(Lx, paste0("X, width and depth of the scarp", rot), sprintf("X_scarp%s", if (length(esc) > 1) j else ""), "red", p0)
   }
+  }
   # 2) SHORT cross-sections through the vegetation (PROFILES_SHORT_M m, inside the scar, perpendicular to the slope)
   ag  <- aggregate(m2, fact = max(1, round(PROFILES_GRID_M / r2)), fun = "mean", na.rm = TRUE)
   cc  <- which(!is.na(values(ag, mat = FALSE))); xy <- xyFromCell(ag, cc)
@@ -1129,21 +1173,28 @@ linhas_fatias <- function(mdt, chm, pol) {
   for (i in which(is.finite(a_))) {
     d <- c(sin(a_[i]), cos(a_[i])); v <- c(-d[2], d[1]); P <- rbind(xy[i, ] - hc * v, xy[i, ] + hc * v)
     S <- amostra_linha(P, 1); din <- dentro(S[, c("x", "y")])
-    if (mean(din) < PROFILES_INSIDE_MIN) next                   # most of it inside the scar
+    if (mean(din) < (if (cicatriz) PROFILES_INSIDE_MIN else 0.95)) next   # most of it inside the scar (no polygon: inside the data)
+    if (mean(!is.na(terra::extract(mdt, S[, c("x", "y"), drop = FALSE])[[1]])) < 0.9) next   # over a gap in the data (water, no points)
     r <- resumo(P, c(0, 2 * hc)); if (is.null(r) || !is.finite(r$chm_medio)) next
     r$largura_m <- r$prof_max_m <- NA
     C[[length(C) + 1]] <- list(L = list(P = P, borda = c(0, 2 * hc)), r = r, centro = xy[i, ])
   }
   cen <- function() if (length(lin)) do.call(rbind, lapply(lin, `[[`, "centro")) else NULL
   longe <- function(p) { E <- cen(); is.null(E) || min(sqrt(colSums((t(E) - p)^2))) >= PROFILES_SEP_M }
+  cruza <- function(P) {                                     # the new line would cross, or run closer than
+    if (!length(lin)) return(FALSE)                          # PROFILES_SEP_M / 2 to, a profile already chosen
+    lv <- vect(P, type = "lines", crs = crs_)
+    any(vapply(lin, function(L) min(terra::distance(lv, vect(L$P, type = "lines", crs = crs_))) < PROFILES_SEP_M / 2,
+               logical(1)))
+  }
   if (length(C)) {
     hm <- sapply(C, function(z) z$r$chm_medio); q <- quantile(hm, c(1 / 3, 2 / 3))
     escolhe <- function(idx, rot, slug, cor) {
       n <- 0
       for (i in idx) {
         if (n >= PROFILES_PER_CLASS) break
-        if (!longe(C[[i]]$centro)) next
-        n <- n + 1; novo(C[[i]]$L, sprintf("inside the scar, %s %d", rot, n), sprintf("%s_%d", slug, n), cor, C[[i]]$centro)
+        if (!longe(C[[i]]$centro) || cruza(C[[i]]$L$P)) next
+        n <- n + 1; novo(C[[i]]$L, sprintf(if (cicatriz) "inside the scar, %s %d" else "%s %d", rot, n), sprintf("%s_%d", slug, n), cor, C[[i]]$centro)
       }
     }
     escolhe(order(-hm)[hm[order(-hm)] >= q[2]], "most vegetated", "veg_high", "darkgreen")
@@ -1152,7 +1203,7 @@ linhas_fatias <- function(mdt, chm, pol) {
   }
   # 2b) EDGES: short profiles crossing the edge (part in the unaffected forest, part in the scar),
   #     perpendicular to the edge, spread along the outline (both sides), away from the heads
-  tryCatch({
+  if (cicatriz) tryCatch({
     bl <- crds(densify(as.lines(pol), 1)); bl <- bl[!duplicated(round(bl, 2)), , drop = FALSE]
     nb <- nrow(bl); ix <- seq(1, nb, by = max(1, round(PROFILES_GRID_M)))
     B <- list()
@@ -1170,12 +1221,15 @@ linhas_fatias <- function(mdt, chm, pol) {
     }
     if (length(B)) {
       CB <- do.call(rbind, lapply(B, `[[`, "centro")); usados <- integer()
-      for (n in seq_len(PROFILES_N_EDGE)) {                     # the farthest from the profiles already chosen
-        E <- cen(); d <- if (is.null(E)) rep(Inf, nrow(CB)) else
+      n <- 0L
+      while (n < PROFILES_N_EDGE) {                             # the farthest from the profiles already chosen
+        E <- cen(); d <- if (is.null(E)) rep(1e12, nrow(CB)) else
           apply(CB, 1, function(p) min(sqrt(colSums((t(E) - p)^2))))
         d[usados] <- -Inf
         k <- which.max(d); if (!is.finite(d[k]) || d[k] < PROFILES_SEP_M) break
         usados <- c(usados, k)
+        if (cruza(B[[k]]$L$P)) next                             # crosses a profile already chosen
+        n <- n + 1L
         novo(B[[k]]$L, sprintf("edge %d (forest | scar)", n), sprintf("edge_%d", n), "purple3", B[[k]]$centro)
       }
     }
@@ -1194,7 +1248,9 @@ linhas_fatias <- function(mdt, chm, pol) {
 }
 # Draws the profiles (points of the strip + DTM + CHM top) and the map. pontos_faixa(P) returns
 # data.frame(x, y, z, solo) with the points within PROFILES_WIDTH_M/2 of the polyline P.
-desenhar_perfis <- function(lin, mdt, chm, pol, pontos_faixa, rot_solo = "ground (points)", rot_veg = "vegetation (points)") {
+desenhar_perfis <- function(lin, mdt, chm, pol, pontos_faixa, rot_solo = "ground (points)", rot_veg = "vegetation (points)",
+                            cicatriz = TRUE) {
+  if (!length(lin)) { cat("    No profile line could be placed\n"); return(0L) }
   um_perfil <- function(k) {
     P <- lin[[k]]$P
     S <- amostra_linha(P, 0.1); xy <- S[, c("x", "y")]; tt <- S[, "t"]; comp <- max(tt)
@@ -1216,23 +1272,23 @@ desenhar_perfis <- function(lin, mdt, chm, pol, pontos_faixa, rot_solo = "ground
     plot(NA, xlim = c(0, comp), ylim = yl, xlab = "distance along the profile (m)", ylab = "elevation (m)",
          main = sprintf("%s | profile %d: %s | strip of %s m\n%s", AREA_NAME, k, L_$tipo, PROFILES_WIDTH_M, sub_), cex.main = 0.9)
     fora <- rle(!dentro); ini <- cumsum(c(1, head(fora$lengths, -1)))
-    for (j in which(fora$values)) rect(tt[ini[j]], yl[1] - 10, tt[ini[j] + fora$lengths[j] - 1], yl[2] + 10,
+    if (cicatriz) for (j in which(fora$values)) rect(tt[ini[j]], yl[1] - 10, tt[ini[j] + fora$lengths[j] - 1], yl[2] + 10,
                                        col = "grey93", border = NA)
     points(tp[!gp], zp[!gp], pch = 16, cex = 0.22, col = rgb(0.13, 0.55, 0.13, 0.45))
     points(tp[gp], zp[gp], pch = 16, cex = 0.25, col = rgb(0.55, 0.35, 0.17, 0.8))
     lines(tt, zc, col = "darkgreen", lwd = 1.3, lty = 2)
     lines(tt, zm, col = "black", lwd = 1.6)
-    tem_corda <- !is.null(L_$borda) && grepl("^(X|user)", L_$slug %||% "") && sum(!is.na(zm)) >= 2
+    tem_corda <- cicatriz && !is.null(L_$borda) && grepl("^(X|user)", L_$slug %||% "") && sum(!is.na(zm)) >= 2
     if (tem_corda) {                                         # approximate surface before the failure (edge to edge)
       zb <- approx(tt, zm, L_$borda)$y
       segments(L_$borda[1], zb[1], L_$borda[2], zb[2], col = "grey40", lwd = 1.3, lty = 3)
     }
-    lab_ <- c(rot_solo, rot_veg, "DTM", "CHM top", if (tem_corda) "edge to edge", "outside the scar")
+    lab_ <- c(rot_solo, rot_veg, "DTM", "CHM top", if (tem_corda) "edge to edge", if (cicatriz) "outside the scar")
     legend("bottom", inset = c(0, -0.30), xpd = TRUE, horiz = TRUE, text.width = 1.3 * max(strwidth(lab_, cex = 0.7)),
            lab_,
-           col = c(rgb(0.55, 0.35, 0.17), rgb(0.13, 0.55, 0.13), "black", "darkgreen", if (tem_corda) "grey40", "grey80"),
-           pch = c(16, 16, NA, NA, if (tem_corda) NA, 15), lty = c(NA, NA, 1, 2, if (tem_corda) 3, NA),
-           lwd = c(NA, NA, 1.6, 1.3, if (tem_corda) 1.3, NA), pt.cex = c(1, 1, NA, NA, if (tem_corda) NA, 2),
+           col = c(rgb(0.55, 0.35, 0.17), rgb(0.13, 0.55, 0.13), "black", "darkgreen", if (tem_corda) "grey40", if (cicatriz) "grey80"),
+           pch = c(16, 16, NA, NA, if (tem_corda) NA, if (cicatriz) 15), lty = c(NA, NA, 1, 2, if (tem_corda) 3, if (cicatriz) NA),
+           lwd = c(NA, NA, 1.6, 1.3, if (tem_corda) 1.3, if (cicatriz) NA), pt.cex = c(1, 1, NA, NA, if (tem_corda) NA, if (cicatriz) 2),
            bty = "n", cex = 0.7)
     box(); dev.off()
     TRUE
@@ -1245,7 +1301,7 @@ desenhar_perfis <- function(lin, mdt, chm, pol, pontos_faixa, rot_solo = "ground
     png(saida("PROFILES_map.png"), width = 1800, height = 1800, res = 200)
     plot(hs, col = grey.colors(100, 0, 1), legend = FALSE, axes = FALSE, main = sprintf("%s | profiles", AREA_NAME), mar = c(1, 1, 2, 1))
     plot(ifel(chm > 2, 1, NA), col = rgb(0.1, 0.5, 0.1, 0.25), add = TRUE, legend = FALSE)
-    lines(pol, col = "red", lwd = 1.5)
+    lines(pol, col = if (cicatriz) "red" else "grey50", lwd = 1.5)   # no polygon: footprint of the data
     for (k in seq_along(lin)) {
       P <- lin[[k]]$P
       lg <- grepl("^(Y|longitudinal)", lin[[k]]$tipo); cl <- if (!is.null(lin[[k]]$cor)) lin[[k]]$cor else if (lg) "blue" else "darkorange2"
@@ -1257,8 +1313,9 @@ desenhar_perfis <- function(lin, mdt, chm, pol, pontos_faixa, rot_solo = "ground
     cant_ <- list(bottomleft = c(e_$xmin, e_$xmin + w_, e_$ymin, e_$ymin + h_), bottomright = c(e_$xmax - w_, e_$xmax, e_$ymin, e_$ymin + h_),
                   topleft = c(e_$xmin, e_$xmin + w_, e_$ymax - h_, e_$ymax), topright = c(e_$xmax - w_, e_$xmax, e_$ymax - h_, e_$ymax))
     occ_ <- sapply(cant_, function(b) sum(!is.na(values(crop(mdt, ext(b))))))   # emptiest corner gets the legend
-    legend(names(cant_)[which.min(occ_)], c("Y across the scarp", "X across the scarp", "most vegetated", "medium vegetation", "least vegetated", "edge"),
-           col = c("blue", "red", "darkgreen", "goldenrod3", "chocolate4", "purple3"), lwd = 2, bty = "n", cex = 0.8, ncol = 1,
+    lg_ <- if (cicatriz) 1:6 else 3:5                         # no polygon: vegetation cross-sections only
+    legend(names(cant_)[which.min(occ_)], c("Y across the scarp", "X across the scarp", "most vegetated", "medium vegetation", "least vegetated", "edge")[lg_],
+           col = c("blue", "red", "darkgreen", "goldenrod3", "chocolate4", "purple3")[lg_], lwd = 2, bty = "n", cex = 0.8, ncol = 1,
            inset = c(0.01, 0.03), xpd = NA)
     dev.off(); rm(hs)
   }, error = function(e) { try(dev.off(), silent = TRUE); cat("    [WARNING] profile map failed:", conditionMessage(e), "\n") })
@@ -1575,7 +1632,7 @@ if (!PROFILES_ONLY && is.finite(POINTS_MAX)) tryCatch({
       }
     }, error = function(e) { cat("    [WARNING] sample of the clip failed:", conditionMessage(e), "\n"); NA_real_ })
     if (is.finite(n_est_rec)) {
-      n_est_fonte <- sprintf("sample of 1 in %s points of the clip rectangle, %.0f s", format(passo_, big.mark = ","),
+      n_est_fonte <- sprintf("sample of 1 in %s points of the rectangle read, %.0f s", format(passo_, big.mark = ","),
                              as.numeric(difftime(Sys.time(), t_am_, units = "secs")))
     } else {
       a_t <- sum(sapply(hs_, function(h) (h@PHB[["Max X"]] - h@PHB[["Min X"]]) * (h@PHB[["Max Y"]] - h@PHB[["Min Y"]])))
@@ -1596,7 +1653,7 @@ if (!PROFILES_ONLY && is.finite(POINTS_MAX)) tryCatch({
                                              if (!is.null(BLOCK)) "this block" else "BLOCKS_AUTO = FALSE")
   # one line for the log and the report: RAM informed, points, decision
   DECISAO_TXT <- sprintf("%s | %s | decision: %s", MEM_TXT,
-                         if (!is.null(pol_rec)) sprintf("estimated points in the clip: %s (%s)", format(round(n_est_rec), big.mark = ","), n_est_fonte)
+                         if (!is.null(pol_rec)) sprintf("estimated points in the area read: %s (%s)", format(round(n_est_rec), big.mark = ","), n_est_fonte)
                          else sprintf("points in the file(s): %s", format(round(n_t), big.mark = ",")), dec_)
   cat("    Decision .......:", DECISAO_TXT, "\n")
   rm(hs_, n_ref_, dec_)
@@ -1612,10 +1669,15 @@ if (PROFILES_ONLY) {
     f[1]
   }
   mdt_p <- rast(acha_prod(sprintf("DTM_%sm", TAG))); chm_p <- rast(acha_prod(sprintf("CHM_%sm", TAG)))
-  if (is.null(pol_cic)) pol_cic <- as.polygons(ext(mdt_p), crs = crs(mdt_p))
+  tem_cic_ <- !is.null(pol_cic)
+  if (!tem_cic_) {
+    pol_cic <- contorno_dados(mdt_p)
+    cat("    No study-area polygon: only the vegetation cross-sections (scarp and edge profiles need a polygon)\n")
+  }
   velhos <- list.files(out_dir, pattern = "^PROFILE", recursive = TRUE, full.names = TRUE)
   if (length(velhos)) { unlink(velhos, force = TRUE); cat(sprintf("    %d old profile files deleted\n", length(velhos))) }
-  cat(">>> Straight profiles (Y and X across the scarp, vegetation, edges) from the existing products...\n")
+  cat(if (tem_cic_) ">>> Straight profiles (Y and X across the scarp, vegetation, edges) from the existing products...\n" else
+        ">>> Straight profiles (vegetation cross-sections) from the existing products...\n")
   # original cloud read only along each line; points above the top of the cleaned CHM are dropped (wire, pole)
   pf_las <- function(P) {
     Q <- reamostra(P, 2); out <- list(); mg <- PROFILES_WIDTH_M
@@ -1639,9 +1701,10 @@ if (PROFILES_ONLY) {
     d$solo[is.na(d$solo)] <- FALSE
     d
   }
-  lin <- linhas_fatias(mdt_p, chm_p, pol_cic)
+  lin <- linhas_fatias(mdt_p, chm_p, pol_cic, cicatriz = tem_cic_)
   n_ok <- if (is.null(lin)) 0L else desenhar_perfis(lin, mdt_p, chm_p, pol_cic, pf_las,
-                                                    rot_solo = "ground (within 0.15 m of the DTM)", rot_veg = "vegetation")
+                                                    rot_solo = "ground (within 0.15 m of the DTM)", rot_veg = "vegetation",
+                                                    cicatriz = tem_cic_)
   organizar_saida()
   cat(sprintf("\n>>> %d profiles redone in %s (figures/). Duration: %.1f min\n", n_ok, out_dir,
               as.numeric(difftime(Sys.time(), t_ini, units = "mins"))))
@@ -1652,7 +1715,7 @@ if (PROFILES_ONLY) {
 # [1b] LARGE CLOUD: splits into blocks, runs the pipeline on each one (full density) and builds the mosaic
 # ==============================================================================
 if (BLOCKS_AUTO && is.null(BLOCK) && !is.null(pol_rec) && is.finite(n_est_rec) && n_est_rec > POINTS_MAX) {
-  cat(sprintf(">>> LARGE CLOUD: ~%s estimated points in the clip (> %s). Processing in BLOCKS at full density.\n",
+  cat(sprintf(">>> LARGE CLOUD: ~%s estimated points in the area read (> %s). Processing in BLOCKS at full density.\n",
               format(round(n_est_rec), big.mark = ","), format(POINTS_MAX, big.mark = ",", scientific = FALSE)))
   gdal_b <- c("COMPRESS=DEFLATE", "TILED=YES")
   BL <- dividir_blocos(pol_rec, n_est_rec / sum(expanse(pol_rec)), BLOCK_TARGET * POINTS_MAX, BLOCK_EDGE, DENS_R)
@@ -1812,8 +1875,10 @@ if (BLOCKS_AUTO && is.null(BLOCK) && !is.null(pol_rec) && is.finite(n_est_rec) &
   if (!is.null(perfis_nota_)) cat("    [WARNING]", perfis_nota_, "\n")
   if (PROFILES_FIG && !is.null(mdt_m) && !is.null(chm_m)) tryCatch({   # PRODUCTS (profiles need the DTM and the CHM mosaics)
     cat(">>> Profiles (line of steepest descent + cross-sections)...\n")
-    if (is.null(pol_cic)) pol_cic <- as.polygons(ext(mdt_m), crs = crs(mdt_m))   # no polygon: the mosaic extent
-    lin <- linhas_fatias(mdt_m, chm_m, pol_cic)
+    tem_cic_ <- !is.null(pol_cic)
+    pol_pf_ <- if (tem_cic_) pol_cic else contorno_dados(mdt_m)     # no polygon: footprint of the data
+    if (!tem_cic_) cat("    No study-area polygon: only the vegetation cross-sections (scarp and edge profiles need a polygon)\n")
+    lin <- linhas_fatias(mdt_m, chm_m, pol_pf_, cicatriz = tem_cic_)
     pf_bloco <- function(P) {
       # reads the cloud in pieces of the polyline ITSELF (box of each ~40 m stretch): the chord of a curved
       # stretch lay far from the line and left holes in the profile
@@ -1838,8 +1903,9 @@ if (BLOCKS_AUTO && is.null(BLOCK) && !is.null(pol_rec) && is.finite(n_est_rec) &
       d$solo[is.na(d$solo)] <- FALSE
       d
     }
-    if (!is.null(lin)) n_perfis_ok <- desenhar_perfis(lin, mdt_m, chm_m, pol_cic, pf_bloco,
-                                                      rot_solo = "ground (within 0.15 m of the DTM)", rot_veg = "vegetation")
+    if (!is.null(lin)) n_perfis_ok <- desenhar_perfis(lin, mdt_m, chm_m, pol_pf_, pf_bloco,
+                                                      rot_solo = "ground (within 0.15 m of the DTM)", rot_veg = "vegetation",
+                                                      cicatriz = tem_cic_)
     cat(sprintf("    %d profiles written\n", n_perfis_ok))
   }, error = function(e) { try(dev.off(), silent = TRUE); cat("    [WARNING] profiles failed:", conditionMessage(e), "\n") })
   
@@ -1852,7 +1918,7 @@ if (BLOCKS_AUTO && is.null(BLOCK) && !is.null(pol_rec) && is.finite(n_est_rec) &
   rlf("LAS file ............... : %s (%s MB)", paste(las_file, collapse = " + "), fmt_n(sum(file.info(las_file)$size) / 1024^2, 1))
   rlf("Clip ................... : %s (%s ha)", CLIP_DESC, fmt_n(sum(expanse(pol_rec)) / 1e4, 2))
   rlf("Memory and decision .... : %s", if (!is.null(DECISAO_TXT)) DECISAO_TXT else MEM_TXT)
-  rlf("Estimated points ....... : %s in the clip (%s) > limit %s -> %d blocks at FULL DENSITY (no thinning)",
+  rlf("Estimated points ....... : %s in the area read (%s) > limit %s -> %d blocks at FULL DENSITY (no thinning)",
       fmt_n(round(n_est_rec)), n_est_fonte, fmt_n(POINTS_MAX), nrow(BL))
   rl("Blocks are EXPERIMENTAL: inside a block the CSF can fail near the edge of the data; see the mosaic check (section 3).")
   rlf("Edge of each block ..... : %s m (classification with context on both sides; cut off in the mosaic). Each block reads the same area as the whole run (%s), limited to its core + edge", BLOCK_EDGE, CLIP_DESC)
@@ -2017,9 +2083,9 @@ rlf("Size ................... : %s MB", fmt_n(sum(file.info(las_file)$size) / 10
 # memory: RAM informed, points at once, estimate and decision (RAM_GB)
 rlf("Memory and decision .... : %s", if (!is.null(DECISAO_TXT)) DECISAO_TXT else MEM_TXT)
 if (!is.null(pol_rec) && is.finite(n_est_rec))
-  rlf("Points read ............ : %s (estimated %s in the clip)", fmt_n(n0), fmt_n(round(n_est_rec)))
+  rlf("Points read ............ : %s (estimated %s in the area read)", fmt_n(n0), fmt_n(round(n_est_rec)))
 if (fracao_leitura < 1)
-  rlf("Thinning at reading .... : %s%% of the points, at random (estimated %s in the clip > POINTS_MAX = %s; memory)",
+  rlf("Thinning at reading .... : %s%% of the points, at random (estimated %s in the area read > POINTS_MAX = %s; memory)",
       fmt_n(100 * fracao_leitura, 1), fmt_n(round(n_est_rec)), fmt_n(POINTS_MAX))
 if (!is.null(DENSITY_TARGET))
   rlf("Homogenized density .... : %s pulses/m² per 5 m cell (thinning by pulse, lidR::homogenize) | %s -> %s points",
@@ -3996,9 +4062,10 @@ write_csv_en(tab_res, saida("CHM_metrics_by_resolution.csv"))
 n_perfis_ok <- 0L
 if (PROFILES_FIG && !is.null(chm_main)) tryCatch({
   cat(">>> Profiles of the cleaned cloud (line of steepest descent + cross-sections)...\n")
-  base_pol <- if (!is.null(pol_cic)) pol_cic else
-    as.polygons(ext(bb[["xmin"]], bb[["xmax"]], bb[["ymin"]], bb[["ymax"]]), crs = crs_las)
-  lin <- linhas_fatias(mdt, chm_main, base_pol)
+  tem_cic_ <- !is.null(pol_cic)
+  base_pol <- if (tem_cic_) pol_cic else contorno_dados(mdt)       # no polygon: footprint of the data
+  if (!tem_cic_) cat("    No study-area polygon: only the vegetation cross-sections (scarp and edge profiles need a polygon)\n")
+  lin <- linhas_fatias(mdt, chm_main, base_pol, cicatriz = tem_cic_)
   tem_zref <- "Zref" %in% names(las@data)
   pf_mem <- function(P) {
     bp <- buffer(vect(P, type = "lines", crs = crs(mdt)), PROFILES_WIDTH_M / 2)
@@ -4007,11 +4074,17 @@ if (PROFILES_FIG && !is.null(chm_main)) tryCatch({
     z <- if (tem_zref) lp@data$Zref else lp@data$Z + terra::extract(mdt, cbind(lp@data$X, lp@data$Y), method = "bilinear")[[1]]
     data.frame(x = lp@data$X, y = lp@data$Y, z = z, solo = lp@data$Classification == LASGROUND)
   }
-  if (!is.null(lin)) n_perfis_ok <- desenhar_perfis(lin, mdt, chm_main, base_pol, pf_mem)
+  if (!is.null(lin)) n_perfis_ok <- desenhar_perfis(lin, mdt, chm_main, base_pol, pf_mem, cicatriz = tem_cic_)
   n_long <- if (is.null(lin)) 0 else sum(grepl("^Y", sapply(lin, `[[`, "tipo")))
+  if (!tem_cic_) {
+    cat(sprintf("    %d straight profiles written (vegetation cross-sections over the footprint of the data) + PROFILES_map\n", n_perfis_ok))
+    rlf("Profiles (figures) .............. : %d vegetation cross-sections of %s m, strip of %s m, cleaned cloud, over the footprint of the data (no study-area polygon: the scarp and edge profiles need one). Metrics in PROFILES_table.csv, lines in PROFILES_lines.gpkg",
+        n_perfis_ok, PROFILES_SHORT_M, PROFILES_WIDTH_M)
+  } else {
   cat(sprintf("    %d straight profiles written (%d head(s): Y and X across the scarp; cross-sections by vegetation) + PROFILES_map\n", n_perfis_ok, n_long))
   rlf("Profiles (figures) .............. : %d straight, strip of %s m, cleaned cloud: Y (%s m) and X (edge to edge, up to %s m) across the scarp of %d head(s); %d of %s m per vegetation class inside the polygon; up to %d of %s m crossing the edge. Metrics in PROFILES_table.csv, lines in PROFILES_lines.gpkg",
       n_perfis_ok, PROFILES_WIDTH_M, PROFILES_LONG_M, PROFILES_X_MAX, n_long, PROFILES_PER_CLASS, PROFILES_SHORT_M, PROFILES_N_EDGE, PROFILES_SHORT_M)
+  }
 }, error = function(e) { try(dev.off(), silent = TRUE); cat("    [WARNING] profiles failed:", conditionMessage(e), "\n") })
 write_csv_en(tab_est, saida("CHM_strata_by_resolution.csv"))
 tick("CHM")

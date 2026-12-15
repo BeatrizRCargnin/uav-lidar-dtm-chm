@@ -1,7 +1,7 @@
 # UAV LiDAR terrain and vegetation models pipeline (DTM, DSM, CHM)
 
-**Version:** 1.0.0 · **Author:** Beatriz da Rosa Cargnin ([ORCID 0009-0008-1675-839X](https://orcid.org/0009-0008-1675-839X))
-— Federal University of Rio Grande do Sul (UFRGS)
+**Version:** 1.0.1 (GitHub). Latest archived release: 1.0.0 (Zenodo); see [Changes](#changes).<br>
+**Author:** Beatriz da Rosa Cargnin ([ORCID 0009-0008-1675-839X](https://orcid.org/0009-0008-1675-839X)), Federal University of Rio Grande do Sul (UFRGS)<br>
 **Contact:** beatriz.cargnin@ufrgs.br · **Code:** https://github.com/BeatrizRCargnin/uav-lidar-dtm-chm
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24663326.svg)](https://doi.org/10.5281/zenodo.24663326)
@@ -13,7 +13,7 @@ clouds. From one or more LAS/LAZ files, it produces:
 
 - a **digital terrain model (DTM)**, the bare-ground surface, from the ground points classified by the script;
 - a **digital surface model (DSM)**, the surface of the highest objects (vegetation canopy and, unless they are
-  removed, buildings; by default wires, roofs and vehicles are removed, see Method summary, step 2);
+  removed, buildings; by default wires, roofs and vehicles are removed, see [Method summary](#method-summary), step 2);
 - a **canopy height model (CHM)**, the height of the vegetation above the ground, without pits.
 
 Besides the three models, the script provides:
@@ -33,7 +33,7 @@ The script was developed and tuned for **steep slopes**: UAV LiDAR surveys of la
 hillslopes in southern Brazil, with scarps, bare banks and dense native vegetation where few pulses reach the
 ground beneath the canopy. The ground classification (slope-dependent refinements), the DTM smoothing and the
 automatic profiles (along and across the main scarp) were designed for this terrain. It can be applied to other
-UAV LiDAR surveys, but on flat, urban or agricultural areas some defaults may need adjusting (see Limitations). Power lines, roofs and vehicles can be detected and removed before the models
+UAV LiDAR surveys, but on flat, urban or agricultural areas some defaults may need adjusting (see [Limitations](#limitations)). Power lines, roofs and vehicles can be detected and removed before the models
 are built: they are always removed from the DTM (terrain) and, by default (`REMOVE_OBJECTS_DSM_CHM = TRUE`),
 also from the DSM and the CHM, so that the CHM represents vegetation only. Set `REMOVE_OBJECTS_DSM_CHM = FALSE`
 to keep them in the DSM and the CHM.
@@ -42,12 +42,25 @@ polygon to save time.
 
 ---
 
+## Quick start
+
+1. Install R (version 4.3 or later) and, optionally, RStudio.
+2. Download `pipeline_lidar_models.R`.
+3. Open it and, in STEP 0, fill in `INPUTS` (point cloud, optional polygon and orthophoto), `OUTPUT_DIR` and
+   `RAM_GB`. Save the file.
+4. Run it (`Source` in RStudio). Missing R packages are installed automatically the first time.
+5. Open `Models_<area>/quality/REPORT_<area>.txt` and the figures in `quality/` and `figures/`.
+
+The [step-by-step guide](GUIDE.md) explains each step, how to fill in STEP 0 and what to do in common situations.
+
 ## How to cite
 
 If you use this code, please cite this software record:
 
 > Cargnin, B. da R. (2026). *UAV LiDAR terrain and vegetation models pipeline (DTM, DSM, CHM)* (Version 1.0.0)
 > [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24663326
+
+Version 1.0.1 is not archived in Zenodo; cite the 1.0.0 record and state the version used.
 
 A machine-readable citation is provided in `CITATION.cff`.
 
@@ -59,21 +72,24 @@ A machine-readable citation is provided in `CITATION.cff`.
 |---|---|
 | `pipeline_lidar_models.R` | The pipeline (single R script; all inputs are set at the top, in STEP 0) |
 | `README.md` | This file |
+| `GUIDE.md` | Step-by-step guide: installing, filling in STEP 0, running and checking the results |
 | `CITATION.cff` | Citation metadata |
 | `LICENSE` | License terms |
+| `docs/img/` | Example figures shown in this README |
 
 ## Requirements
 
 - R ≥ 4.3 (tested with R 4.6.1 on Windows 11)
 - R packages: `lidR` ≥ 4.0.0 (tested with 4.3.3; the script stops with an older version), `terra` (tested 1.9.50),
   `sf` (1.1.3), `RCSF` (1.0.2), `data.table`, `geometry`
-  and `rlas` (installed with `lidR`; used to write the `.lax` spatial index). The script does not install
-  packages: if any is missing it stops and prints the command to install them. `rstudioapi` may be called when
+  and `rlas` (installed with `lidR`; used to write the `.lax` spatial index). Missing packages are
+  installed automatically from CRAN at the start of the run (internet access needed); if the installation
+  fails, the script stops and prints the command to install them. `rstudioapi` may be called when
   the script is run from RStudio with more than one area or with blocks, to find the path of the script
   (alternatively, set `SCRIPT_PIPELINE`).
 - Memory: set `RAM_GB` in STEP 0 to the RAM of your computer (Windows: Settings > System > About; default 32)
   and, if you want, `RAM_RESERVE_GB` to the GB kept for the operating system and other programs (safety margin;
-  `NULL`, the default, = 12% of `RAM_GB`, at least 2 GB). The pipeline processes the whole cloud (or the whole
+  default `NULL`: 12% of `RAM_GB`, at least 2 GB). The pipeline processes the whole cloud (or the whole
   clip) in one piece and splits it into blocks only if it has more points than fit in the remaining memory:
   (`RAM_GB` − reserve) × 10⁹ / `MEM_BYTES_PER_POINT` (250 bytes, the estimated peak per point; the count is in
   the script). A site with 107 million points ran whole on a 32 GB Windows laptop. If `RAM_GB` − reserve is not
@@ -86,12 +102,12 @@ A machine-readable citation is provided in `CITATION.cff`.
   | 32 | 3.84 GB | ~112 million |
   | 64 | 7.68 GB | ~225 million |
 
-  A number in `POINTS_MAX` is used instead and has priority (`Inf` = no limit). When an area has a polygon and `clip = TRUE`, the points in the clip are estimated
+  A numeric `POINTS_MAX` overrides this limit (`Inf` = no limit). When an area has a polygon and `clip = TRUE`, the points in the clip are estimated
   before reading from a systematic sample of the file (about 2 million points). If the estimate exceeds the
   limit, the area is split into blocks (`BLOCKS_AUTO = TRUE`) or, with `BLOCKS_AUTO = FALSE`, the reading is
   randomly thinned. Without a clip (`clip = FALSE`), a cloud above the limit is split the same way over the
   footprint of the data (5 m cells with points in a systematic sample, plus 10 m); with `BLOCKS_AUTO = FALSE` it
-  is read whole, with a warning. The log and the report give one line with the RAM informed, the points at once,
+  is read whole, with a warning. The log and the report give one line with the RAM set in `RAM_GB`, the points at once,
   the estimated points and the decision (one piece or blocks). Close other programs before a large run.
 - Blocks are **experimental**. Inside a block the CSF can fail near the edge of the data: in one development
   site, one block lost the ground of a plateau at the edge of the data, on top of a ~45 m scarp, and its DTM lay
@@ -132,7 +148,7 @@ Each row of the `INPUTS` table (top of the script) is one area, processed indepe
 |---|---|---|
 | `area` | yes | Area name, used for the output folder and file names (letters, numbers, `_` or `-`) |
 | `las` | yes | Path to the LAS/LAZ file. A cloud exported in parts can be given as several paths separated by `;` (they are read together) |
-| `polygon` | no | Study-area polygon (`.shp` or `.gpkg`). Used for the profiles and, if `clip = TRUE`, for clipping |
+| `polygon` | no | Study-area polygon (`.shp` or `.gpkg`). Needed for the scarp and edge profiles (without it, only vegetation cross-sections are drawn) and, if `clip = TRUE`, for clipping |
 | `clip` | no | `TRUE`: process only the polygon plus a buffer of `CLIP_BUFFER` m (faster); `FALSE`: process the whole cloud |
 | `orthophoto` | no | RGB orthophoto (`.tif`), used for the visual checks and to colour the points if the LAS has no RGB |
 
@@ -176,7 +192,7 @@ default values documented in the script and normally do not need to be changed.
 `PRODUCTS` (STEP 0) selects the rasters to produce: any of `"DTM"`, `"DSM"` and `"CHM"` (default: the three).
 Steps that no requested product needs are skipped: with `"DSM"` only, the ground classification, DTM, CHM and
 profiles are skipped. The object detection still runs when `REMOVE_OBJECTS_DSM_CHM = TRUE` (the default), because
-the DSM then excludes the wire and vehicle points (roofs and vehicles are not set to the DTM, which is not
+the DSM then excludes the wire and vehicle points (under roofs and vehicles the DSM is not replaced by the DTM, which is not
 computed); with `REMOVE_OBJECTS_DSM_CHM = FALSE` it is skipped too and a DSM-only run
 is much faster. In both cases the DSM is not raised to the DTM (step 5 of the Method summary), so cells whose
 highest point lies below the terrain (e.g. low noise at the edge of the data) are kept as measured. With `"DTM"`
@@ -198,9 +214,43 @@ For each area, a folder `OUTPUT_DIR/Models_<area>/` with:
 With blocks, `quality/` also holds `BLOCKS_division.csv`, `BLOCKS_quality.csv` and, when the mosaic check finds
 something, `BLOCKS_suspect_cells.csv`.
 
-The CHM is pit-free (gaps in the canopy are filled from the higher layers) and the DSM is not, and the CHM heights
-are normalised by the ground TIN, not by the smoothed DTM. In canopy gaps (about 1% of the cells in the
+The CHM is pit-free (gaps in the canopy are filled from the higher layers), whereas the DSM is not; in addition,
+CHM heights are normalised by the ground TIN, not by the smoothed DTM. In canopy gaps (about 1% of the cells in the
 development sites) the CHM is therefore not equal to DSM − DTM and can lie up to several metres above it.
+
+## Example outputs
+
+Results for landslide scar 12 (Veranópolis, RS, Brazil), from the cloud `H80C.laz` of the dataset
+https://doi.org/10.5281/zenodo.24693072 (DJI Matrice 400 RTK with Zenmuse L3, cross flight planned at 80 m),
+clipped by the scar polygon plus 20 m (4.12 ha processed, 95.2 million points, about 2,300 points/m²). The run took about 36 min on a Windows
+laptop with 32 GB of RAM. Quality control: 17 OK, 2 WARNING, 0 FAIL.
+
+**Products.** DTM, DSM (hillshade) and CHM at 0.20 m. Red line: scar polygon; white: no data.
+
+![DTM, DSM and CHM of the example](docs/img/products.png)
+
+**Profiles.** Automatic profile lines: Y (down the scar, through the scarp) and X (across the scar, below the
+scarp), cross-sections through the most, medium and least vegetated parts of the scar, and profiles across the
+edge (forest | scar). Vegetation and edge profiles do not cross other profiles and stay at least
+`PROFILES_SEP_M` / 2 (12.5 m) from them; the Y and X profiles cross by design. Without a polygon, only the
+vegetation cross-sections are drawn, over the footprint of the data.
+
+<img src="docs/img/profiles_map.png" alt="Map of the profile lines" width="600">
+
+Profile Y, down the scarp: ground and vegetation points in a 1 m strip, DTM and top of the CHM. Grey: outside
+the scar.
+
+![Profile down the scarp](docs/img/profile_scarp.png)
+
+Profile 12, across the edge (here spanning the whole width of the scar): forest outside the scar on both sides
+(grey), tall edge trees and low regrowth on the scar floor.
+
+![Profile across the edge of the scar](docs/img/profile_edge.png)
+
+**Quality control.** DTM cross-validation error (LE95) by distance to the measured ground and slope class
+(left; dotted lines at 0.3 and 0.5 m) and DTM interpolation uncertainty (LE95, right).
+
+![DTM cross-validation and interpolation uncertainty](docs/img/quality.png)
 
 ## Method summary
 
@@ -248,7 +298,7 @@ development sites) the CHM is therefore not equal to DSM − DTM and can lie up 
    input file. The source of each threshold is given per indicator in the report: pulse density uses the
    quality-level thresholds of the USGS Lidar Base Specification (U.S. Geological Survey, 2025) as published;
    smooth-surface precision and the difference between overlapping swaths use the USGS thresholds in tests
-   adapted by the authors; point distribution and data voids at the product resolution are the authors' own
+   adapted by the author; point distribution and data voids at the product resolution are the author's own
    criteria. Optional control points are reported as non-vegetated and vegetated vertical accuracy (NVA, VVA;
    terms of ASPRS, 2023), with the NVA thresholds of the USGS quality levels.
 
@@ -282,8 +332,8 @@ versions is expected to give the same result.
 - The check of ground lying above the 2nd lowest point of a cell (T12 in the report) detects vegetation taken
   as ground only where a lower point exists in the cell; under vegetation that the pulses do not penetrate,
   it cannot detect it.
-- Most pass/fail thresholds in the quality-control report are criteria defined by the authors for UAV LiDAR;
-  the report states, for each indicator, whether the threshold is the authors' own or taken from the USGS
+- Most pass/fail thresholds in the quality-control report are criteria defined by the author for UAV LiDAR;
+  the report states, for each indicator, whether the threshold is the author's own or taken from the USGS
   Lidar Base Specification. The USGS thresholds were designed for airborne lidar assessed per swath; for dense
   UAV data over steep slopes some of them are only reported.
 - Elevations are given in the vertical reference of the input file (ellipsoidal heights in the development
@@ -304,6 +354,16 @@ versions is expected to give the same result.
   rules have little effect, and the automatic profiles look for a scarp that may not exist.
 - The quality control measures internal consistency, not absolute accuracy. Absolute accuracy requires
   independent ground control (optional inputs `CONTROL_POINTS` and `FIELD_HEIGHTS`).
+
+## Changes
+
+- **1.0.1** (GitHub only, 14 December 2026): missing R packages are installed automatically from CRAN at the
+  start of the run, and a package that is installed but cannot be loaded is reported with the error from R.
+  Profiles: without a study-area polygon they follow the footprint of the data and only the vegetation
+  cross-sections are drawn; vegetation and edge profiles no longer cross, or run closer than `PROFILES_SEP_M` / 2
+  to, another profile, and no longer fall over gaps in the data. Report lines say "area read" instead of "clip".
+  Step-by-step guide (`GUIDE.md`) and example figures added. The DTM, DSM and CHM are the same as in 1.0.0.
+- **1.0.0** (30 November 2026): first release, archived in Zenodo (https://doi.org/10.5281/zenodo.24663326).
 
 ## References
 
